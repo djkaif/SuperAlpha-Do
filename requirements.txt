@@ -1,0 +1,11 @@
+discord.py
+python-dotenv
+aiohttp
+wavelink
+PyNaCl
+pyfiglet
+psutil
+openai
+davey
+asyncpg
+Pillow

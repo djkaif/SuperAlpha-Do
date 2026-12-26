@@ -1,0 +1,451 @@
+"""
+cogs/info.py — Informational commands.
+Commands: userinfo, serverinfo, avatar, roleinfo, channelinfo, botinfo,
+          membercount, roles, emojis, banner, perms, ping
+"""
+
+import datetime
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from bot.cogs.system import INVITE_URL, SUPPORT_SERVER
+from bot.services.users import GlobalUser, GuildMember
+from bot.services.embeds import stats_embed, info_embed, brand_embed, COLOR_INFO, COLOR_SUCCESS, COLOR_WARNING, COLOR_DANGER, add_author_brand
+
+import platform
+import psutil
+import os
+
+def _fmt_dt(dt: datetime.datetime | None) -> str:
+    if dt is None:
+        return "N/A"
+    return dt.strftime("%Y-%m-%d %H:%M UTC")
+
+
+class Info(commands.Cog, name="info"):
+    """Informational lookup commands (userinfo, serverinfo, avatar …)."""
+
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+        self.start_time = datetime.datetime.now(datetime.timezone.utc)
+
+    def _make_embed(self, title: str, color: int) -> discord.Embed:
+        embed = brand_embed(title=title, color=color)
+        if self.bot.user:
+            embed.set_author(name=self.bot.user.name, icon_url=self.bot.user.display_avatar.url)
+        return embed
+
+    # ── userinfo ──────────────────────────────────────────────────────────────
+    @commands.command(name="userinfo", aliases=["whois", "ui", "id"])
+    async def userinfo(self, ctx: commands.Context, user: GlobalUser | None = None) -> None:
+        """Get detailed info about a user. Usage: alpha userinfo [@user | ID]"""
+        target = user or ctx.author
+        member = target if isinstance(target, discord.Member) else (
+            ctx.guild.get_member(target.id) if ctx.guild is not None else None
+        )
+        if member is not None:
+            await ctx.send(embed=self._member_info_embed(member, ctx))
+        else:
+            await ctx.send(embed=self._user_info_embed(target, ctx))
+
+    def _member_info_embed(
+        self, member: discord.Member, ctx: commands.Context
+    ) -> discord.Embed:
+        roles = [r.mention for r in member.roles if r != ctx.guild.default_role]
+
+        status_emojis = {
+            discord.Status.online:    "🟢 Online",
+            discord.Status.idle:      "🟡 Idle",
+            discord.Status.dnd:       "🔴 Do Not Disturb",
+            discord.Status.offline:   "⚫ Offline",
+        }
+        status = status_emojis.get(member.status, "⚫ Offline")
+        activity = member.activity
+        if activity:
+            activity_type = str(activity.type).split('.')[-1].title()
+            activity_name = activity.name or getattr(activity, "state", None)
+            if activity_name:
+                status = f"{status} • **{activity_type}**: {activity_name}"
+
+        color = member.color if member.color != discord.Color.default() else 0x7289DA
+        embed = discord.Embed(color=color)
+        embed.set_author(name=f"👤 {member}", icon_url=member.display_avatar.url)
+        embed.set_thumbnail(url=member.display_avatar.url)
+
+        embed.add_field(name="📛 Username", value=str(member), inline=True)
+        embed.add_field(name="🆔 ID", value=str(member.id), inline=True)
+        embed.add_field(name="👋 Nickname", value=member.nick or "None", inline=True)
+        embed.add_field(name="📊 Status", value=status, inline=True)
+        embed.add_field(name="🤖 Bot", value="Yes" if member.bot else "No", inline=True)
+        embed.add_field(name="💎 Boosting", value="Yes" if member.premium_since else "No", inline=True)
+        embed.add_field(name="📅 Account Created", value=_fmt_dt(member.created_at), inline=True)
+        embed.add_field(name="📥 Joined Server", value=_fmt_dt(member.joined_at), inline=True)
+
+        roles_text = ", ".join(roles[:15]) if roles else "None"
+        embed.add_field(name=f"🎭 Roles [{len(roles)}]", value=roles_text, inline=False)
+        embed.set_footer(text=f"Requested by {ctx.author}")
+        return embed
+
+    def _user_info_embed(self, user: discord.User, ctx: commands.Context) -> discord.Embed:
+        """Profile for someone who is not a member of this server (ID lookup)."""
+        embed = discord.Embed(color=0x7289DA)
+        embed.set_author(name=f"👤 {user}", icon_url=user.display_avatar.url)
+        embed.set_thumbnail(url=user.display_avatar.url)
+        embed.add_field(name="📛 Username", value=str(user), inline=True)
+        embed.add_field(name="🆔 ID", value=str(user.id), inline=True)
+        embed.add_field(name="🤖 Bot", value="Yes" if user.bot else "No", inline=True)
+        embed.add_field(name="📅 Account Created", value=_fmt_dt(user.created_at), inline=True)
+        embed.add_field(
+            name="ℹ️ Not a member",
+            value="This user is not in this server — showing global profile only.",
+            inline=False,
+        )
+        embed.set_footer(text=f"Requested by {ctx.author}")
+        return embed
+
+    # ── serverinfo ────────────────────────────────────────────────────────────
+    @commands.command(name="serverinfo", aliases=["guildinfo", "server", "si", "df"])
+    async def serverinfo(self, ctx: commands.Context) -> None:
+        """Get information about the current server. Usage: alpha serverinfo"""
+        g = ctx.guild
+        if g is None:
+            embed = self._make_embed("❌ Not in Server", 0xE74C3C, "This command only works in a server.")
+            await ctx.send(embed=embed)
+            return
+        text_ch  = len(g.text_channels)
+        voice_ch = len(g.voice_channels)
+        cats     = len(g.categories)
+
+        embed = discord.Embed(color=0x3498DB)
+        embed.set_author(name=f"🖥️ {g.name}", icon_url=g.icon.url if g.icon else None)
+        if g.icon:
+            embed.set_thumbnail(url=g.icon.url)
+
+        embed.add_field(name="👑 Owner", value=str(g.owner), inline=True)
+        embed.add_field(name="🆔 ID", value=str(g.id), inline=True)
+        embed.add_field(name="🌐 Locale", value=str(g.preferred_locale), inline=True)
+        embed.add_field(name="👥 Members", value=str(g.member_count), inline=True)
+        embed.add_field(name="💬 Text Channels", value=str(text_ch), inline=True)
+        embed.add_field(name="🔊 Voice Channels", value=str(voice_ch), inline=True)
+        embed.add_field(name="📁 Categories", value=str(cats), inline=True)
+        embed.add_field(name="🎭 Roles", value=str(len(g.roles)), inline=True)
+        embed.add_field(name="😀 Emojis", value=str(len(g.emojis)), inline=True)
+        embed.add_field(name="🚀 Boost Level", value=str(g.premium_tier), inline=True)
+        embed.add_field(name="✨ Boosts", value=str(g.premium_subscription_count), inline=True)
+        embed.add_field(name="🔒 Verification", value=str(g.verification_level).title(), inline=True)
+        embed.add_field(name="📅 Created", value=_fmt_dt(g.created_at), inline=False)
+        embed.set_footer(text=f"Requested by {ctx.author}")
+        await ctx.send(embed=embed)
+
+    # ── avatar ────────────────────────────────────────────────────────────────
+    @commands.command(name="avatar", aliases=["pfp", "av"])
+    async def avatar(self, ctx: commands.Context, user: GlobalUser | None = None) -> None:
+        """View a user's profile picture. Usage: alpha avatar [@user | ID]"""
+        user = user or ctx.author
+        embed = discord.Embed(color=0xE74C3C)
+        embed.set_author(name=f"🖼️ {user.display_name}'s Avatar", icon_url=user.display_avatar.url)
+        embed.set_image(url=user.display_avatar.url)
+        links = (
+            f"[PNG]({user.display_avatar.replace(format='png').url})  "
+            f"[JPG]({user.display_avatar.replace(format='jpg').url})  "
+            f"[WEBP]({user.display_avatar.replace(format='webp').url})"
+        )
+        embed.add_field(name="📥 Download", value=links, inline=False)
+        embed.set_footer(text=f"Requested by {ctx.author}")
+        await ctx.send(embed=embed)
+
+    # ── banner ────────────────────────────────────────────────────────────────
+    @commands.command(name="banner")
+    async def banner(self, ctx: commands.Context, user: GlobalUser | None = None) -> None:
+        """View a user's profile banner. Usage: alpha banner [@user | ID]"""
+        user = user or ctx.author
+        fetched = await self.bot.fetch_user(user.id)
+        if not fetched.banner:
+            embed = self._make_embed("🎨 No Banner", 0x95A5A6)
+            embed.description = f"{user} has no banner set"
+            await ctx.send(embed=embed)
+            return
+        embed = discord.Embed(color=fetched.accent_color or 0x7289DA)
+        embed.set_author(name=f"🎨 {user.display_name}'s Banner", icon_url=user.display_avatar.url)
+        embed.set_image(url=fetched.banner.url)
+        await ctx.send(embed=embed)
+
+    # ── roleinfo ──────────────────────────────────────────────────────────────
+    @commands.command(name="roleinfo", aliases=["role", "ri"])
+    async def roleinfo(self, ctx: commands.Context, *, role: discord.Role) -> None:
+        """Get info about a role. Usage: alpha roleinfo <role mention>"""
+        perms = [p.replace("_", " ").title() for p, v in role.permissions if v]
+        embed = discord.Embed(color=role.color)
+        embed.set_author(name=f"🔑 {role.name}", icon_url=None)
+        embed.add_field(name="🆔 ID", value=str(role.id), inline=True)
+        embed.add_field(name="🎨 Color", value=str(role.color), inline=True)
+        embed.add_field(name="👥 Mentionable", value="Yes" if role.mentionable else "No", inline=True)
+        embed.add_field(name="📌 Hoisted", value="Yes" if role.hoist else "No", inline=True)
+        embed.add_field(name="👤 Members", value=str(len(role.members)), inline=True)
+        embed.add_field(name="🔢 Position", value=str(role.position), inline=True)
+        embed.add_field(name="📅 Created", value=_fmt_dt(role.created_at), inline=True)
+        embed.add_field(name="🤖 Managed", value="Yes" if role.managed else "No", inline=True)
+        perms_text = ", ".join(perms[:15]) or "None"
+        embed.add_field(name="🔐 Permissions", value=perms_text, inline=False)
+        await ctx.send(embed=embed)
+
+    # ── channelinfo ───────────────────────────────────────────────────────────
+    @commands.command(name="channelinfo", aliases=["chan", "ci"])
+    async def channelinfo(self, ctx: commands.Context, channel: discord.TextChannel | None = None) -> None:
+        """Get info about a text channel. Usage: alpha channelinfo [#channel]"""
+        channel = channel or ctx.channel
+        embed = discord.Embed(color=0x9B59B6)
+        embed.set_author(name=f"📁 #{channel.name}", icon_url=None)
+        embed.description = channel.topic or "No topic set."
+        embed.add_field(name="🆔 ID", value=str(channel.id), inline=True)
+        embed.add_field(name="📂 Category", value=str(channel.category), inline=True)
+        embed.add_field(name="🔞 NSFW", value="Yes" if channel.nsfw else "No", inline=True)
+        embed.add_field(name="🐌 Slowmode", value=f"{channel.slowmode_delay}s", inline=True)
+        embed.add_field(name="🔢 Position", value=str(channel.position), inline=True)
+        embed.add_field(name="📅 Created", value=_fmt_dt(channel.created_at), inline=True)
+        await ctx.send(embed=embed)
+
+    # ── membercount ───────────────────────────────────────────────────────────
+    @commands.command(name="membercount", aliases=["mc"])
+    async def membercount(self, ctx: commands.Context) -> None:
+        """See member statistics for the server. Usage: alpha membercount"""
+        g = ctx.guild
+        if g is None:
+            embed = self._make_embed("❌ Not in Server", 0xE74C3C, "This command only works in a server.")
+            await ctx.send(embed=embed)
+            return
+        humans = sum(1 for m in g.members if not m.bot)
+        bots   = sum(1 for m in g.members if m.bot)
+        online = sum(1 for m in g.members if m.status != discord.Status.offline)
+        embed = discord.Embed(color=0x2ECC71)
+        embed.set_author(name=f"👥 Member Count — {g.name}", icon_url=None)
+        embed.add_field(name="👤 Total", value=str(g.member_count), inline=True)
+        embed.add_field(name="🧑 Humans", value=str(humans), inline=True)
+        embed.add_field(name="🤖 Bots", value=str(bots), inline=True)
+        embed.add_field(name="🟢 Online", value=str(online), inline=True)
+        embed.set_footer(text=f"Requested by {ctx.author}")
+        await ctx.send(embed=embed)
+
+    # ── roles ─────────────────────────────────────────────────────────────────
+    @commands.command(name="roles")
+    async def roles(self, ctx: commands.Context) -> None:
+        """List all roles in the server. Usage: alpha roles"""
+        if ctx.guild is None:
+            embed = self._make_embed("❌ Not in Server", 0xE74C3C, "This command only works in a server.")
+            await ctx.send(embed=embed)
+            return
+        role_list = [r.mention for r in reversed(ctx.guild.roles) if r != ctx.guild.default_role]
+        chunks = [role_list[i:i+20] for i in range(0, len(role_list), 20)]
+        for i, chunk in enumerate(chunks[:3]):
+            embed = discord.Embed(
+                title=f"🔑 Roles ({len(ctx.guild.roles)-1} total)" + (f" — page {i+1}" if len(chunks) > 1 else ""),
+                description=", ".join(chunk),
+                color=0xF39C12,
+            )
+            await ctx.send(embed=embed)
+
+    # ── emojis ────────────────────────────────────────────────────────────────
+    @commands.command(name="emojis")
+    async def emojis(self, ctx: commands.Context) -> None:
+        """View all custom emojis in the server. Usage: alpha emojis"""
+        emojis = ctx.guild.emojis
+        if not emojis:
+            embed = self._make_embed("😀 No Emojis", 0x95A5A6)
+            embed.description = "No custom emojis in this server"
+            await ctx.send(embed=embed)
+            return
+        static   = [str(e) for e in emojis if not e.animated]
+        animated = [str(e) for e in emojis if e.animated]
+        embed = discord.Embed(title=f"😀 Emojis — {ctx.guild.name}", color=0xF1C40F)
+        if static:
+            embed.add_field(name=f"Static ({len(static)})", value=" ".join(static[:30]) or "None", inline=False)
+        if animated:
+            embed.add_field(name=f"Animated ({len(animated)})", value=" ".join(animated[:30]) or "None", inline=False)
+        await ctx.send(embed=embed)
+
+    # ── perms ─────────────────────────────────────────────────────────────────
+    @commands.command(name="perms", aliases=["permissions"])
+    async def perms(self, ctx: commands.Context, member: GuildMember | None = None) -> None:
+        """View a user's server permissions. Usage: alpha perms [@user | ID]"""
+        member = member or ctx.author
+        granted = [p.replace("_", " ").title() for p, v in member.guild_permissions if v]
+        denied  = [p.replace("_", " ").title() for p, v in member.guild_permissions if not v]
+        embed = discord.Embed(color=0x2ECC71)
+        embed.set_author(name=f"🔐 Permissions — {member.display_name}", icon_url=member.display_avatar.url)
+        embed.add_field(name="✅ Granted", value=", ".join(granted) or "None", inline=False)
+        embed.add_field(name="❌ Denied", value=", ".join(denied[:20]) or "None", inline=False)
+        await ctx.send(embed=embed)
+
+
+    # ─ Slash Commands ────────────────────────────────────────────────────────
+    @app_commands.command(name="userinfo", description="Get detailed info about a user")
+    @app_commands.describe(member="The user to look up (optional)")
+    async def slash_userinfo(self, interaction: discord.Interaction, member: discord.Member | None = None) -> None:
+        """Slash command version of userinfo."""
+        member = member or interaction.user
+        if isinstance(member, discord.User) and not isinstance(member, discord.Member):
+            member = interaction.guild.get_member(member.id) if interaction.guild else member
+        if not isinstance(member, discord.Member):
+            member = interaction.guild.get_member(interaction.user.id) if interaction.guild else interaction.user
+
+        if not interaction.guild:
+            await interaction.response.send_message("This command can only be used in a server.")
+            return
+
+        roles = [r.mention for r in member.roles if r != interaction.guild.default_role]
+        status_emojis = {
+            discord.Status.online: "🟢 Online",
+            discord.Status.idle: "🟡 Idle",
+            discord.Status.dnd: "🔴 Do Not Disturb",
+            discord.Status.offline: "⚫ Offline",
+        }
+        status = status_emojis.get(member.status, "⚫ Offline")
+
+        color = member.color if member.color != discord.Color.default() else 0x7289DA
+        embed = discord.Embed(color=color)
+        embed.set_author(name=f"👤 {member}", icon_url=member.display_avatar.url)
+        embed.set_thumbnail(url=member.display_avatar.url)
+        embed.add_field(name="📛 Username", value=str(member), inline=True)
+        embed.add_field(name="🆔 ID", value=str(member.id), inline=True)
+        embed.add_field(name="👋 Nickname", value=member.nick or "None", inline=True)
+        embed.add_field(name="📊 Status", value=status, inline=True)
+        embed.add_field(name="🤖 Bot", value="Yes" if member.bot else "No", inline=True)
+        embed.add_field(name="💎 Boosting", value="Yes" if member.premium_since else "No", inline=True)
+        roles_text = ", ".join(roles[:15]) if roles else "None"
+        embed.add_field(name=f"🎭 Roles [{len(roles)}]", value=roles_text, inline=False)
+        await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(name="serverinfo", description="Get information about the current server")
+    async def slash_serverinfo(self, interaction: discord.Interaction) -> None:
+        """Slash command version of serverinfo."""
+        if not interaction.guild:
+            await interaction.response.send_message("This command can only be used in a server.")
+            return
+
+        g = interaction.guild
+        text_ch = len(g.text_channels)
+        voice_ch = len(g.voice_channels)
+
+        embed = discord.Embed(color=0x3498DB)
+        embed.set_author(name=f"🖥️ {g.name}", icon_url=g.icon.url if g.icon else None)
+        if g.icon:
+            embed.set_thumbnail(url=g.icon.url)
+        embed.add_field(name="👑 Owner", value=str(g.owner), inline=True)
+        embed.add_field(name="🆔 ID", value=str(g.id), inline=True)
+        embed.add_field(name="🌐 Locale", value=str(g.preferred_locale), inline=True)
+        embed.add_field(name="👥 Members", value=str(g.member_count), inline=True)
+        embed.add_field(name="💬 Text Channels", value=str(text_ch), inline=True)
+        embed.add_field(name="🔊 Voice Channels", value=str(voice_ch), inline=True)
+        embed.add_field(name="🎭 Roles", value=str(len(g.roles)), inline=True)
+        embed.add_field(name="😀 Emojis", value=str(len(g.emojis)), inline=True)
+        embed.add_field(name="🚀 Boost Level", value=str(g.premium_tier), inline=True)
+        await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(name="avatar", description="View a user's profile picture")
+    @app_commands.describe(member="The user to get avatar for (optional)")
+    async def slash_avatar(self, interaction: discord.Interaction, member: discord.Member | None = None) -> None:
+        """Slash command version of avatar."""
+        member = member or interaction.user
+        if isinstance(member, discord.User) and not isinstance(member, discord.Member):
+            member = interaction.guild.get_member(member.id) if interaction.guild else member
+        if not isinstance(member, discord.Member):
+            member = interaction.guild.get_member(interaction.user.id) if interaction.guild else interaction.user
+
+        embed = discord.Embed(color=0xE74C3C)
+        embed.set_author(name=f"🖼️ {member.display_name}'s Avatar", icon_url=member.display_avatar.url)
+        embed.set_image(url=member.display_avatar.url)
+        links = (
+            f"[PNG]({member.display_avatar.replace(format='png').url})  "
+            f"[JPG]({member.display_avatar.replace(format='jpg').url})  "
+            f"[WEBP]({member.display_avatar.replace(format='webp').url})"
+        )
+        embed.add_field(name="📥 Download", value=links, inline=False)
+        await interaction.response.send_message(embed=embed)
+
+
+    # hybrid command: botinfo 
+    @commands.hybrid_command(name="botinfo", aliases=["about", "info"], description="Learn about the bot and its stats")
+
+    async def botinfo(self, ctx: commands.Context) -> None:
+        """Learn about the bot and its stats. Usage: alpha botinfo or /botinfo"""
+
+        BOT_VERSION = "v1.3.0"
+
+        uptime = datetime.datetime.now(datetime.timezone.utc) - self.start_time
+        days, seconds = divmod(int(uptime.total_seconds()), 86400)
+        hours, seconds = divmod(seconds, 3600)
+        minutes, seconds = divmod(seconds, 60)
+        uptime_str = f"{days}d {hours}h {minutes}m {seconds}s"
+
+        total_members = sum(g.member_count or 0 for g in self.bot.guilds)
+        total_channels = sum(len(g.channels) for g in self.bot.guilds)
+        voice_connections = len(self.bot.voice_clients)
+
+        process = psutil.Process(os.getpid())
+        memory_mb = process.memory_info().rss / 1024 / 1024
+        cpu_percent = process.cpu_percent(interval=0.1)
+
+        invite_button = discord.ui.Button(label="Invite Bot", style=discord.ButtonStyle.link, url=INVITE_URL)
+        support_button = discord.ui.Button(label="Support Server", style=discord.ButtonStyle.link, url=SUPPORT_SERVER)
+
+        
+        view = discord.ui.LayoutView(timeout=None)
+        header = discord.ui.TextDisplay(
+            "# SuperAlpha Do\n"
+            "A Linux-flavored all-in-one Discord bot built with power and simplicity in mind.\n"
+            f"-# Version `{BOT_VERSION}`"
+        )
+        thumbnail = discord.ui.Thumbnail(media=self.bot.user.display_avatar.url)
+        section = discord.ui.Section(header, accessory=thumbnail)
+        header_container = discord.ui.Container(section, accent_color=0xF39C12)
+
+        
+        content = discord.ui.Container(
+            discord.ui.TextDisplay("## Runtime"),
+            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+            discord.ui.TextDisplay(
+                f"**Python**\n`{platform.python_version()}`\n"
+                f"**discord.py**\n`{discord.__version__}`\n"
+                f"**Uptime**\n`{uptime_str}`\n\n\n"
+            ),
+
+            discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.large),
+
+            discord.ui.TextDisplay("## Statistics"),
+            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+            discord.ui.TextDisplay(
+                f"**Servers**\n`{len(self.bot.guilds):,}`\n"
+                f"**Users**\n`{total_members:,}`\n"
+                f"**Channels**\n`{total_channels:,}`\n"
+                f"**Voice Connections**\n`{voice_connections:,}`"
+            ),
+
+            discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.large),
+
+            discord.ui.TextDisplay("## System"),
+            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+
+            discord.ui.TextDisplay(
+                f"**Memory Usage**\n`{memory_mb:.1f} MB`\n"
+                f"**CPU Usage**\n`{cpu_percent:.1f}%`\n"
+                f"**Commands**\n`{len(self.bot.commands):,}`\n"
+                f"**Loaded Modules**\n`{len(self.bot.cogs):,}`"
+            ),
+
+            discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.large),
+            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+            discord.ui.TextDisplay("## Links"),
+            discord.ui.ActionRow(invite_button, support_button),
+
+            accent_color=0xF39C12
+        )
+
+        view.add_item(header_container)
+        view.add_item(content)
+
+        await ctx.send(view=view)
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(Info(bot))
